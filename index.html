@@ -672,10 +672,13 @@ function setPersonaSeleccionada(mesa, n) {
     escribirLS(LS.persona, personaActual);
 }
 
-function adoptarMesa(mesa, snap) {
+// forzar = true cuando viene directo del servidor (al conectar o como respuesta a un cambio de este dispositivo):
+// el servidor siempre manda. Antes, si el celular tenía guardada una copia vieja con un número de versión más alto,
+// ignoraba al servidor y lo que se agregaba "desaparecía" en ese celular (aunque en los demás sí se veía).
+function adoptarMesa(mesa, snap, forzar = false) {
     if (!snap || !MESAS_VALIDAS.includes(mesa)) return;
     const local = servidor.mesas[mesa];
-    if (!local || (snap.version || 0) >= (local.version || 0)) {
+    if (forzar || !local || (snap.version || 0) >= (local.version || 0)) {
         servidor.mesas[mesa] = { items: snap.items || [], personas: snap.personas || 1, version: snap.version || 0, ops: snap.ops || [] };
         const aplicadas = new Set(snap.ops || []);
         const antes = outbox.length;
@@ -725,7 +728,7 @@ async function procesarOutbox() {
             if (r.timeout || r.sinConexion) break; // se reintenta solo; el servidor ignora repetidos
             outbox = outbox.filter(o => o.opId !== op.opId);
             guardarOutbox();
-            if (r.mesa) adoptarMesa(op.mesa, r.mesa);
+            if (r.mesa) adoptarMesa(op.mesa, r.mesa, true);
             if (!r.ok) avisos.push(`• ${op.mesa}: ${r.error}`);
         }
     } finally {
@@ -820,7 +823,7 @@ if (socket) {
             MESAS_VALIDAS.forEach(m => { servidor.mesas[m] = d.mesas[m] || mesaVacia(); });
             guardarServidor();
         } else {
-            MESAS_VALIDAS.forEach(m => adoptarMesa(m, d.mesas[m]));
+            MESAS_VALIDAS.forEach(m => adoptarMesa(m, d.mesas[m], true));
         }
         if (d.sheets) estadoSheets = d.sheets;
         renderTodo();
@@ -1802,7 +1805,7 @@ async function procesarPago(metodoPago) {
         const datos = { opId: generarUUID(), mesa: mesaCobrada, metodoPago, items: base.items.map(i => ({ id: i.id, cant: i.cant })) };
         let r = await pedir('cobrar', datos, TIMEOUT_COBRO_MS);
         for (let i = 0; i < 2 && r.timeout; i++) r = await pedir('cobrar', datos, TIMEOUT_COBRO_MS); // mismo id: no se cobra doble
-        if (r.mesa) adoptarMesa(mesaCobrada, r.mesa);
+        if (r.mesa) adoptarMesa(mesaCobrada, r.mesa, true);
         renderTodo();
 
         if (!r.ok) {
@@ -1875,7 +1878,7 @@ async function liberarMesaConClave() {
             r.sinRegistro = true;
         }
     }
-    if (r.mesa) adoptarMesa(mesa, r.mesa);
+    if (r.mesa) adoptarMesa(mesa, r.mesa, true);
     if (!r.ok) {
         renderTodo();
         if (r.error === 'Contraseña incorrecta') { mesaPorLiberar = mesa; pedirClave('liberar'); return; }
