@@ -4,8 +4,17 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>POS Taquería La Negrita</title>
-<script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
-<script>if (typeof io === 'undefined') document.write('<script src="http://192.168.100.5:3001/socket.io/socket.io.js"><\/script>');</script>
+<script>
+// CAMBIO: si la página la sirve la laptop (http://IP:3001), todo se pide a la laptop (no necesita internet).
+// Si se abre desde GitHub Pages, funciona como antes.
+window.DESDE_LAPTOP = location.protocol === 'http:' && !/github\.io$/i.test(location.hostname);
+document.write(window.DESDE_LAPTOP
+    ? '<script src="/socket.io/socket.io.js"><\/script>'
+    : '<script src="https://cdn.socket.io/4.7.2/socket.io.min.js"><\/script>');
+</script>
+<script>if (typeof io === 'undefined') document.write(window.DESDE_LAPTOP
+    ? '<script src="https://cdn.socket.io/4.7.2/socket.io.min.js"><\/script>'
+    : '<script src="http://192.168.100.5:3001/socket.io/socket.io.js"><\/script>');</script>
 <style>
 :root{--c1:#0B8770;--c2:#086954;--c3:#064B38;--c4:#032C1C;--c5:#000E00;--bg:#f2f5f4;--border:#d2deda}
 *{box-sizing:border-box;margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
@@ -398,9 +407,10 @@ header h1{font-size:1.05rem;font-weight:700;letter-spacing:.5px;display:flex;ali
 <script>
 // ==================== CONFIGURACIÓN PRINCIPAL ====================
 // Impresora de tickets y comandas (igual que en la versión anterior)
-const SERVIDOR_IMPRESION = "http://192.168.100.5:8080/imprimir";
+// Abierta desde la laptop: el servidor de sincronización pasa los tickets a la impresora (/imprimir)
+const SERVIDOR_IMPRESION = window.DESDE_LAPTOP ? location.origin + "/imprimir" : "http://192.168.100.5:8080/imprimir";
 // Servidor de sincronización (Node + Socket.IO). Google Sheets se conecta SOLO desde el servidor.
-const SERVIDOR_SYNC = "http://192.168.100.5:3001";
+const SERVIDOR_SYNC = window.DESDE_LAPTOP ? location.origin : "http://192.168.100.5:3001";
 const TIMEOUT_ACK_MS = 8000;
 const TIMEOUT_COBRO_MS = 15000;
 const TIMEOUT_CORTE_MS = 45000;
@@ -1818,13 +1828,14 @@ function mandarComanda() {
 
 // ==================== IMPRESIÓN (servidor de impresión) ====================
 
-function imprimirTicketCuenta(folio, mesaCobrada, metodoPago, fechaHora, cuentaCopia, total) {
+function imprimirTicketCuenta(folio, mesaCobrada, metodoPago, fechaHora, cuentaCopia, total, numeroDia) {
     fetch(SERVIDOR_IMPRESION, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
             tipo: "CUENTA",
-            numeroOrden: folio,
+            // CAMBIO: el ticket dice "Orden: 15 (Folio 25)": 15 = orden del día (se reinicia cada día)
+            numeroOrden: numeroDia ? `${numeroDia}  (Folio ${folio})` : folio,
             ubicacion: `${mesaCobrada} (${metodoPago})`,
             fecha: fechaHora,
             orden: armarOrdenImpresion(cuentaCopia, i => `${i.nombre} ($${i.precio})`, true),
@@ -1902,13 +1913,14 @@ function esperarFolioOficial(idVenta, ms) {
 async function imprimirTicketConFolio(venta, mesaCobrada, metodoPago, items) {
     let folio = venta.folio;
     if (!venta.oficial) folio = (await esperarFolioOficial(venta.idVenta, ESPERA_FOLIO_TICKET_MS)) || venta.folio;
-    imprimirTicketCuenta(folio, mesaCobrada, metodoPago, fechaTicket(venta.fecha), items, venta.total);
+    imprimirTicketCuenta(folio, mesaCobrada, metodoPago, fechaTicket(venta.fecha), items, venta.total, venta.numeroDia);
 }
 
 function mostrarConfirmacionCobro(venta) {
     ventaMostrada = venta;
     document.getElementById('exitoCobroMonto').innerText = dinero(venta.total);
     document.getElementById('exitoCobroDetalle').innerHTML =
+        (venta.numeroDia ? `<div style="font-size:1.6rem;font-weight:900;color:var(--c3);margin-bottom:4px;">Orden #${escaparHTML(String(venta.numeroDia))} del día</div>` : '') +
         `<div><strong>Mesa:</strong> ${escaparHTML(venta.mesa)}</div><div><strong>Método:</strong> ${escaparHTML(venta.metodoPago)}</div>` +
         `<div style="margin-top:4px;font-weight:700;color:${venta.oficial ? '#1e8449' : '#d35400'}">` +
         (venta.oficial ? '✅ Guardado en Google Sheets' : '⏳ Guardado en el servidor, subiendo a Sheets… (si no hay internet se reintenta solo)') +
