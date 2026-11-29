@@ -508,7 +508,8 @@ function aplicarOp(m, op) {
         case 'cantidad': {
             const k = idx(op.itemId);
             const delta = parseInt(op.delta, 10);
-            if (k < 0) return { ok: true, sinCambio: true };
+            // Antes devolvía "ok" sin hacer nada y el producto no aparecía sin ningún aviso
+            if (k < 0) return { ok: false, error: 'Ese producto ya no está en la mesa (cambió en otro dispositivo). Vuelve a agregarlo.' };
             if (!delta || Math.abs(delta) > 99) return { ok: false, error: 'Cantidad inválida' };
             if (items[k].impreso) return { ok: false, error: `"${items[k].nombre}" ya se mandó a cocina; ya no se puede cambiar.` };
             items[k].cant += delta;
@@ -672,9 +673,11 @@ function setPersonaSeleccionada(mesa, n) {
     escribirLS(LS.persona, personaActual);
 }
 
-// forzar = true cuando viene directo del servidor (al conectar o como respuesta a un cambio de este dispositivo):
-// el servidor siempre manda. Antes, si el celular tenía guardada una copia vieja con un número de versión más alto,
-// ignoraba al servidor y lo que se agregaba "desaparecía" en ese celular (aunque en los demás sí se veía).
+// La versión de cada mesa en el servidor solo sube, así que se acepta la copia más nueva (versión >=).
+// forzar = true SOLO con el estado completo que manda el servidor al conectar: ahí se corrige cualquier copia vieja
+// guardada en el celular. Las respuestas a cambios (op, cobrar, liberar) ya NO se fuerzan: una respuesta que llega
+// tarde (p. ej. el cobro espera hasta 4 s a Sheets) traía la mesa vieja y borraba lo que otro dispositivo ya había
+// agregado; por eso en un celular "no aparecía" y en los demás sí.
 function adoptarMesa(mesa, snap, forzar = false) {
     if (!snap || !MESAS_VALIDAS.includes(mesa)) return;
     const local = servidor.mesas[mesa];
@@ -728,7 +731,7 @@ async function procesarOutbox() {
             if (r.timeout || r.sinConexion) break; // se reintenta solo; el servidor ignora repetidos
             outbox = outbox.filter(o => o.opId !== op.opId);
             guardarOutbox();
-            if (r.mesa) adoptarMesa(op.mesa, r.mesa, true);
+            if (r.mesa) adoptarMesa(op.mesa, r.mesa);
             if (!r.ok) avisos.push(`• ${op.mesa}: ${r.error}`);
         }
     } finally {
@@ -858,8 +861,19 @@ if (socket) {
 }
 
 window.addEventListener('online', () => procesarOutbox());
+// Al apagar la pantalla o cambiar de app, el celular puede quedarse con la conexión "colgada" (dice conectado pero
+// no recibe nada) y mostrar la comanda vieja. Si estuvo oculto un rato, se reconecta para recibir el estado actual.
+let ocultoDesde = 0;
 document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') { renderTodo(); procesarOutbox(); }
+    if (document.visibilityState === 'hidden') { ocultoDesde = Date.now(); return; }
+    renderTodo();
+    if (socket && ocultoDesde && Date.now() - ocultoDesde > 10000) {
+        socket.disconnect();
+        socket.connect(); // al conectar, el servidor manda 'estado' y luego se envía lo pendiente
+    } else {
+        procesarOutbox();
+    }
+    ocultoDesde = 0;
 });
 setInterval(() => { if (outbox.length && conectado()) procesarOutbox(); }, 5000);
 setInterval(() => { if (modoTaqueroActivo) renderVistaTaquero(); }, 30000); // actualiza los minutos de espera
@@ -1805,7 +1819,7 @@ async function procesarPago(metodoPago) {
         const datos = { opId: generarUUID(), mesa: mesaCobrada, metodoPago, items: base.items.map(i => ({ id: i.id, cant: i.cant })) };
         let r = await pedir('cobrar', datos, TIMEOUT_COBRO_MS);
         for (let i = 0; i < 2 && r.timeout; i++) r = await pedir('cobrar', datos, TIMEOUT_COBRO_MS); // mismo id: no se cobra doble
-        if (r.mesa) adoptarMesa(mesaCobrada, r.mesa, true);
+        if (r.mesa) adoptarMesa(mesaCobrada, r.mesa);
         renderTodo();
 
         if (!r.ok) {
@@ -1878,7 +1892,7 @@ async function liberarMesaConClave() {
             r.sinRegistro = true;
         }
     }
-    if (r.mesa) adoptarMesa(mesa, r.mesa, true);
+    if (r.mesa) adoptarMesa(mesa, r.mesa);
     if (!r.ok) {
         renderTodo();
         if (r.error === 'Contraseña incorrecta') { mesaPorLiberar = mesa; pedirClave('liberar'); return; }
