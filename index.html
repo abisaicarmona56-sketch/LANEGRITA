@@ -300,6 +300,7 @@ header h1{font-size:1.05rem;font-weight:700;letter-spacing:.5px;display:flex;ali
         </div>
         <p style="font-size:1.1rem;text-align:center;margin-top:10px;">Total a pagar:</p>
         <div style="font-size:2rem;font-weight:800;text-align:center;color:var(--c2);margin-bottom:15px;" id="totalModalCobro">$0.00</div>
+        <div id="avisoCambioCobro" style="display:none;background:#fdebd0;color:#a04000;border-radius:8px;padding:8px 10px;font-size:.85rem;font-weight:700;text-align:center;margin:-6px 0 12px;"></div>
         <p style="font-size:.9rem;text-align:center;color:#555;">Selecciona el método de pago del cliente:</p>
         <div class="metodos-pago">
             <button type="button" class="btn-metodo" onclick="procesarPago('Efectivo')">💵 Efectivo</button>
@@ -649,6 +650,12 @@ let refrescoPromoSeleccionado = null;
 let pesoSeleccionado = { texto: "1/2 Kg", precio: 225 };
 let cobroEnCurso = false;
 let outboxOcupado = false;
+// CAMBIO: lo que el mesero VIO en la ventana de cobro { mesa, items:[{id,cant}], total }; se cobra exactamente eso
+let cobroVisto = null;
+// CAMBIO: folios oficiales que manda el servidor cuando Sheets confirma (para imprimir el ticket con el folio real)
+const foliosOficiales = new Map();      // idVenta -> folio
+const esperasFolio = new Map();         // idVenta -> función que recibe el folio
+const ESPERA_FOLIO_TICKET_MS = 20000;   // si Sheets no contesta en este tiempo se imprime con el folio provisional
 
 const guardarServidor = () => escribirLS(LS.servidor, servidor);
 function guardarOutbox() { escribirLS(LS.outbox, outbox); actualizarIndicadorSync(); }
@@ -845,6 +852,12 @@ if (socket) {
     });
 
     socket.on('venta_confirmada', (d) => {
+        if (d && d.idVenta && d.folio) {
+            foliosOficiales.set(d.idVenta, String(d.folio));
+            if (foliosOficiales.size > 50) foliosOficiales.delete(foliosOficiales.keys().next().value);
+            const avisar = esperasFolio.get(d.idVenta);
+            if (avisar) avisar(String(d.folio));
+        }
         if (!d || !ventaMostrada || ventaMostrada.idVenta !== d.idVenta) return;
         if (document.getElementById('modalCobroExitoso').style.display === 'flex') {
             mostrarConfirmacionCobro({ ...ventaMostrada, folio: d.folio, oficial: true });
@@ -883,6 +896,7 @@ function renderTodo() {
     if (modoTaqueroActivo) renderVistaTaquero();
     else renderComanda();
     actualizarIndicadorSync();
+    actualizarModalCobro();
 }
 
 // ==================== VISTA TAQUERO ====================
@@ -1772,16 +1786,70 @@ function imprimirTicketCuenta(folio, mesaCobrada, metodoPago, fechaHora, cuentaC
 }
 
 // ==================== COBRO ====================
+// La cuenta tal como se ve en este dispositivo (lo que se le dice al cliente)
+function cuentaParaCobro(mesa) {
+    const items = vistaMesa(mesa).items;
+    return {
+        mesa,
+        items: items.map(i => ({ id: i.id, cant: i.cant })),
+        total: items.reduce((a, i) => a + i.cant * i.precio, 0)
+    };
+}
+const mismaCuenta = (a, b) => JSON.stringify(a.items) === JSON.stringify(b.items);
+
 function abrirModalCobro() {
     const v = vistaMesa(mesaActual);
     if (!v.items.length) { alert("La mesa no tiene consumo registrado."); return; }
-    const total = v.items.reduce((a, i) => a + i.cant * i.precio, 0);
-    document.getElementById("totalModalCobro").innerText = dinero(total);
+    // CAMBIO: avisa si hay productos que nunca se mandaron al taquero (antes se cobraban sin aviso)
+    const sinMandar = v.items.filter(i => !i.impreso && !i.entregado);
+    if (sinMandar.length) {
+        const lista = sinMandar.map(i => `• ${i.cant}x ${i.nombre}`).join('\n');
+        if (!confirm(`⚠️ Hay ${sinMandar.reduce((a, i) => a + i.cant, 0)} producto(s) que NO se han mandado al taquero:\n\n${lista}\n\n¿Cobrar de todos modos?\n(Cancelar = regresar para mandar la comanda o quitarlos)`)) return;
+    }
+    cobroVisto = cuentaParaCobro(mesaActual);
+    document.getElementById("totalModalCobro").innerText = dinero(cobroVisto.total);
+    document.getElementById("avisoCambioCobro").style.display = "none";
     document.getElementById("modalCobro").style.display = "flex";
+}
+
+// CAMBIO: si otro celular cambia la cuenta con la ventana de cobro abierta, el total se actualiza y se avisa
+// (antes se quedaba el total viejo y se cobraba el nuevo)
+function actualizarModalCobro() {
+    if (!cobroVisto || cobroEnCurso || document.getElementById("modalCobro").style.display !== "flex") return;
+    const ahora = cuentaParaCobro(cobroVisto.mesa);
+    if (mismaCuenta(ahora, cobroVisto)) return;
+    if (!ahora.items.length) {
+        cerrarModalCobro();
+        alert(`La cuenta de ${ahora.mesa} ya se cobró o se liberó en otro dispositivo.`);
+        return;
+    }
+    const aviso = document.getElementById("avisoCambioCobro");
+    aviso.innerText = `⚠️ La cuenta cambió en otro celular: antes ${dinero(cobroVisto.total)}, ahora ${dinero(ahora.total)}. Confirma el nuevo total con el cliente.`;
+    aviso.style.display = "block";
+    document.getElementById("totalModalCobro").innerText = dinero(ahora.total);
+    cobroVisto = ahora;
 }
 
 function cerrarModalCobro() {
     document.getElementById("modalCobro").style.display = "none";
+    cobroVisto = null;
+}
+
+// CAMBIO: el ticket se imprime con el folio OFICIAL de Sheets. Si Sheets tarda, se espera (hasta 20 s);
+// si no hay internet, sale con el folio provisional (PEND-…) como antes.
+function esperarFolioOficial(idVenta, ms) {
+    if (foliosOficiales.has(idVenta)) return Promise.resolve(foliosOficiales.get(idVenta));
+    return new Promise(resolve => {
+        const fin = (folio) => { clearTimeout(t); esperasFolio.delete(idVenta); resolve(folio); };
+        const t = setTimeout(() => fin(null), ms);
+        esperasFolio.set(idVenta, fin);
+    });
+}
+
+async function imprimirTicketConFolio(venta, mesaCobrada, metodoPago, items) {
+    let folio = venta.folio;
+    if (!venta.oficial) folio = (await esperarFolioOficial(venta.idVenta, ESPERA_FOLIO_TICKET_MS)) || venta.folio;
+    imprimirTicketCuenta(folio, mesaCobrada, metodoPago, fechaTicket(venta.fecha), items, venta.total);
 }
 
 function mostrarConfirmacionCobro(venta) {
@@ -1797,7 +1865,9 @@ function mostrarConfirmacionCobro(venta) {
 
 async function procesarPago(metodoPago) {
     if (cobroEnCurso) return;
-    const mesaCobrada = mesaActual;
+    if (!cobroVisto) { cerrarModalCobro(); return; }
+    const mesaCobrada = cobroVisto.mesa;
+    const visto = cobroVisto;
     if (!conectado()) {
         alert("🔴 Sin conexión con el servidor de la laptop. No se puede cobrar hasta que vuelva la conexión; la cuenta sigue guardada.");
         return;
@@ -1816,7 +1886,16 @@ async function procesarPago(metodoPago) {
             alert("La mesa ya no tiene consumo (¿ya la cobraron en otro dispositivo?).");
             return;
         }
-        const datos = { opId: generarUUID(), mesa: mesaCobrada, metodoPago, items: base.items.map(i => ({ id: i.id, cant: i.cant })) };
+        // CAMBIO: si la cuenta del servidor ya no es la que se mostró, no se cobra: se actualiza el total y se avisa
+        const enServidor = { items: base.items.map(i => ({ id: i.id, cant: i.cant })) };
+        if (!mismaCuenta(enServidor, visto)) {
+            cobroEnCurso = false;
+            actualizarModalCobro();
+            alert("⚠️ La cuenta cambió en otro dispositivo. Revisa el nuevo total con el cliente y vuelve a elegir el método de pago.");
+            return;
+        }
+        // Se manda lo que el mesero VIO: si cambia en el último segundo, el servidor lo rechaza (conflicto)
+        const datos = { opId: generarUUID(), mesa: mesaCobrada, metodoPago, items: visto.items };
         let r = await pedir('cobrar', datos, TIMEOUT_COBRO_MS);
         for (let i = 0; i < 2 && r.timeout; i++) r = await pedir('cobrar', datos, TIMEOUT_COBRO_MS); // mismo id: no se cobra doble
         if (r.mesa) adoptarMesa(mesaCobrada, r.mesa);
@@ -1835,8 +1914,8 @@ async function procesarPago(metodoPago) {
         cerrarModalCobro();
         setPersonaSeleccionada(mesaCobrada, 1);
         renderTodo();
-        imprimirTicketCuenta(r.venta.folio, mesaCobrada, metodoPago, fechaTicket(r.venta.fecha), r.items, r.venta.total);
         mostrarConfirmacionCobro({ ...r.venta, mesa: mesaCobrada, metodoPago });
+        imprimirTicketConFolio(r.venta, mesaCobrada, metodoPago, r.items);
     } finally {
         cobroEnCurso = false;
         document.querySelectorAll('.btn-metodo').forEach(b => { b.disabled = false; });
