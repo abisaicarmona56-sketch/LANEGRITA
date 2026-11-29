@@ -111,6 +111,9 @@ header h1{font-size:1.05rem;font-weight:700;letter-spacing:.5px;display:flex;ali
 .kds-hora{font-size:.8rem;font-weight:700;opacity:.9}
 .kds-head{background:var(--c3);color:#fff;padding:10px 14px;display:flex;justify-content:space-between;font-weight:800}
 .kds-body{padding:12px 14px}
+/* CAMBIO: una comanda muy grande ya no tapa toda la pantalla; se desliza dentro de su tarjeta */
+.kds-body.grande{max-height:52vh;overflow-y:auto;overscroll-behavior:contain}
+.kds-mas{background:#fdf2e9;color:#b03a2e;font-size:.8rem;font-weight:800;text-align:center;padding:5px}
 .kds-persona{font-size:.78rem;font-weight:800;color:var(--c3);background:#e8f4f1;padding:3px 8px;border-radius:5px;margin:8px 0 4px;display:inline-block}
 .kds-item{padding:7px 0;border-bottom:1px dashed #d8e6e1;display:flex;gap:10px}
 .kds-cant{background:var(--c4);color:#fff;font-weight:900;min-width:32px;height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
@@ -971,8 +974,11 @@ function renderVistaTaquero() {
         const grupos = agruparPorPersona(r.items).map(g => `<div><span class="kds-persona">👤 Persona ${g.persona}</span>` +
             g.items.map(it => `<div class="kds-item"><div class="kds-cant">${it.cant}</div><div><div class="kds-nombre">${escaparHTML(it.nombre)}</div>${it.notas ? `<div class="kds-notas">${escaparHTML(it.notas)}</div>` : ''}</div></div>`).join('') +
             '</div>').join('');
+        const grande = r.items.length > 8;
         return `<div class="kds-card ${tarde ? 'tarde' : ''}"><div class="kds-head"><span><span class="kds-turno">${k + 1}</span>${escaparHTML(r.mesa)}</span>` +
-            `<span class="kds-hora">${hora ? `${hora} · hace ${min} min` : ''} · ${n} pza(s)</span></div><div class="kds-body">${grupos}</div>` +
+            `<span class="kds-hora">${hora ? `${hora} · hace ${min} min` : ''} · ${n} pza(s)</span></div>` +
+            (grande ? `<div class="kds-mas">⬇ Comanda grande (${r.items.length} renglones): desliza dentro de la tarjeta para ver todo</div>` : '') +
+            `<div class="kds-body ${grande ? 'grande' : ''}">${grupos}</div>` +
             `<button type="button" class="btn-kds-listo" onclick="marcarListoRonda('${escaparHTML(r.mesa)}', ${r.t})">✓ Marcar ${escaparHTML(r.mesa)} lista para llevar</button></div>`;
     });
     document.getElementById('taqueroResumen').innerText = rondas.length ? `${rondas.length} comanda(s) en fila · ${pzas} producto(s) por sacar · la #1 es la que llegó primero` : 'Sin comandas pendientes';
@@ -1038,8 +1044,15 @@ function abrirModalGasto() {
     setTimeout(() => document.getElementById("gastoConcepto").focus(), 100);
 }
 
+// CAMBIO: al cerrar Gastos o Corte se olvida la contraseña. Antes se quedaba guardada hasta recargar la página
+// y en el celular de un mesero cualquiera podía abrir Corte y Gastos sin saberla.
+function olvidarClaveEncargado() {
+    claveEncargado = null;
+}
+
 function cerrarModalGasto() {
     document.getElementById("modalGasto").style.display = "none";
+    olvidarClaveEncargado();
 }
 
 async function cargarGastos() {
@@ -1071,6 +1084,7 @@ async function guardarGasto() {
     const concepto = document.getElementById("gastoConcepto").value.trim();
     const monto = parseFloat(document.getElementById("gastoMonto").value);
     if (!concepto) { alert("Escribe el concepto del gasto."); return; }
+    if (montoConComa(document.getElementById("gastoMonto"))) { alert(AVISO_SIN_COMAS); return; }
     if (isNaN(monto) || monto <= 0) { alert("Ingresa un monto válido mayor a 0."); return; }
 
     const btn = document.getElementById("btnGuardarGasto");
@@ -1111,7 +1125,12 @@ function ponerCorte(campos) {
     Object.entries(campos).forEach(([id, txt]) => { document.getElementById(id).innerText = txt; });
 }
 
+// CAMBIO: si escriben "1,885" el campo numérico queda vacío; antes parecía que no habían escrito nada
+const montoConComa = (el) => Boolean(el && el.validity && el.validity.badInput);
+const AVISO_SIN_COMAS = "Escribe el monto solo con números, SIN comas ni signo de pesos (ejemplo: 1885 o 1885.50).";
+
 function leerMonto(id) {
+    if (montoConComa(document.getElementById(id))) return NaN;
     const txt = String(document.getElementById(id).value || '').trim();
     if (txt === '') return null;
     const n = Number(txt);
@@ -1145,8 +1164,9 @@ function mostrarResumenCorte(s) {
         corteGastos: '-' + dinero(s.totalGastos),
         corteEfectivoNeto: dinero(s.efectivoNeto),
         corteBalanceFinal: dinero(s.balanceFinal),
-        corteFondoTxt: dinero(s.fondo),
-        corteDebeHaber: dinero(s.debeHaber),
+        // CAMBIO: sin conteo (días anteriores) no se inventa un "debe haber"
+        corteFondoTxt: s.contado === null ? '—' : dinero(s.fondo),
+        corteDebeHaber: s.contado === null ? '—' : dinero(s.debeHaber),
         corteContadoTxt: s.contado === null ? '—' : dinero(s.contado),
         corteDiferencia: textoDiferencia(s.diferencia)
     });
@@ -1199,12 +1219,18 @@ async function imprimirTicketCorte() {
         linea("Gastos", "-" + dinero(o.totalGastos)),
         linea("Efectivo neto", dinero(o.efectivoNeto)),
         linea("BALANCE FINAL", dinero(o.balanceFinal)),
-        txt("-- CUADRE DE CAJA --"),
-        linea("Fondo de caja", dinero(o.fondo)),
-        linea("Debe haber en caja", dinero(o.debeHaber)),
-        linea("Contado", o.contado === null ? "sin conteo" : dinero(o.contado)),
-        linea("DIFERENCIA", textoDiferencia(o.diferencia).replace(/[✅❌⚠️]\s*/g, '').toUpperCase())
+        txt("-- CUADRE DE CAJA --")
     );
+    if (o.contado === null || o.contado === undefined) {
+        orden.push(txt("Sin conteo de caja"));
+    } else {
+        orden.push(
+            linea("Fondo de caja", dinero(o.fondo)),
+            linea("Debe haber en caja", dinero(o.debeHaber)),
+            linea("Contado", dinero(o.contado)),
+            linea("DIFERENCIA", textoDiferencia(o.diferencia).replace(/[✅❌⚠️]\s*/g, '').toUpperCase())
+        );
+    }
     if (o.liberaciones) {
         orden.push(txt(`-- MESAS LIBERADAS SIN COBRO: ${o.liberaciones} (${dinero(o.montoLiberado)}) --`));
         (o.listaLiberaciones || []).forEach(l => orden.push(txt(`${l.hora} ${l.mesa} ${dinero(l.monto)} - ${l.motivo}`)));
@@ -1265,7 +1291,6 @@ function abrirModalCorte() {
     inputDia.value = hoy;
     inputDia.max = hoy;
     alCambiarDiaCorte();
-    document.getElementById("corteFondo").value = localStorage.getItem(LS.fondo) || "";
     document.getElementById("corteContado").value = "";
     const btn = document.getElementById("btnConfirmarCorte");
     btn.disabled = true;
@@ -1281,6 +1306,8 @@ function alCambiarDiaCorte() {
     const el = document.getElementById("corteDia");
     if (!el.value || el.value > hoy) el.value = hoy;
     document.getElementById("corteDiaAviso").style.display = el.value < hoy ? "block" : "none";
+    // CAMBIO: el fondo guardado es el de HOY; en un día anterior se deja vacío para no mezclarlo
+    document.getElementById("corteFondo").value = el.value < hoy ? "" : (localStorage.getItem(LS.fondo) || "");
 }
 
 function verCorte() {
@@ -1290,7 +1317,7 @@ function verCorte() {
     const esHoy = corteDiaElegido === hoy;
     const fondo = leerMonto("corteFondo");
     const contado = leerMonto("corteContado");
-    if (Number.isNaN(fondo) || Number.isNaN(contado)) { alert("Revisa las cantidades: solo números mayores o iguales a 0."); return; }
+    if (Number.isNaN(fondo) || Number.isNaN(contado)) { alert("Revisa las cantidades. " + AVISO_SIN_COMAS); return; }
     if (contado === null && esHoy) { alert("Escribe cuánto efectivo contaste en la caja."); return; }
     corteConteo = { fondo: fondo || 0, contado };
     if (esHoy) escribirLS(LS.fondo, String(corteConteo.fondo));
@@ -1362,6 +1389,7 @@ async function cargarEstimadoCorte() {
 
 function cerrarModalCorte() {
     document.getElementById("modalCorte").style.display = "none";
+    olvidarClaveEncargado();
 }
 
 async function confirmarCorte() {
@@ -1474,12 +1502,26 @@ function agruparPorPersona(items) {
     return nums.map(n => ({ persona: n, items: items.filter(i => personaDeItem(i) === n) }));
 }
 
+// CAMBIO: en el ticket, el mismo producto (mismo nombre, notas y precio) pedido en varias rondas
+// sale en UN solo renglón con la cantidad sumada (antes salía "2 Cerveza" y "1 Cerveza")
+function juntarIguales(items) {
+    const out = [];
+    const porLlave = new Map();
+    items.forEach(i => {
+        const llave = `${i.nombre}|${i.notas || ''}|${i.precio}`;
+        const ya = porLlave.get(llave);
+        if (ya) ya.cant += i.cant;
+        else { const copia = { ...i }; porLlave.set(llave, copia); out.push(copia); }
+    });
+    return out;
+}
+
 function armarOrdenImpresion(items, formatoNombre, conSubtotal) {
     const out = [];
     agruparPorPersona(items).forEach(g => {
         const sub = g.items.reduce((a, i) => a + i.cant * i.precio, 0);
         out.push({ cant: "", nombre: `== PERSONA ${g.persona}${conSubtotal ? ' (' + dinero(sub) + ')' : ''} ==`, notas: "" });
-        g.items.forEach(i => out.push({ cant: i.cant, nombre: formatoNombre(i), notas: i.notas || "" }));
+        juntarIguales(g.items).forEach(i => out.push({ cant: i.cant, nombre: formatoNombre(i), notas: i.notas || "" }));
     });
     return out;
 }
@@ -1643,9 +1685,10 @@ function confirmarAgregarConOpciones() {
     const detalle = [];
     if (productoSeleccionado.llevaCarne) {
         const checks = Array.from(document.querySelectorAll('input[name="carneCheck"]:checked')).map(c => c.value);
+        // CAMBIO: antes, si no se elegía carne, se ponía "Surtido" sin avisar
+        if (!checks.length) { alert("Elige la carne. Si al cliente le da igual, marca \"Surtido\"."); return; }
         if (checks.length === 1) detalle.push(checks[0]);
-        else if (checks.length > 1) detalle.push("Combinado: " + checks.join('/'));
-        else detalle.push("Surtido");
+        else detalle.push("Combinado: " + checks.join('/'));
     }
     if (productoSeleccionado.esHuarache) detalle.push(huaracheOpciones.salsa, huaracheOpciones.cebolla, huaracheOpciones.queso);
     else detalle.push(opcionVerduraSeleccionada);
@@ -1681,7 +1724,17 @@ function marcarTodoEntregado() {
     if (!v.items.length) { alert("No hay productos en esta mesa."); return; }
     const sinEntregar = v.items.filter(i => !i.entregado);
     if (!sinEntregar.length) { alert("Todos los productos de esta mesa ya están marcados como entregados."); return; }
-    encolarOp('entregado', mesaActual, { itemIds: sinEntregar.map(i => i.id) });
+    // CAMBIO: la comida que NO se ha mandado al taquero no se marca como entregada (antes se marcaba
+    // y ya no se podía mandar a cocina: "No hay productos nuevos para enviar al taquero")
+    const comidaSinMandar = sinEntregar.filter(i => !i.impreso && esItemComida(i));
+    const aEntregar = sinEntregar.filter(i => !comidaSinMandar.includes(i));
+    if (aEntregar.length) encolarOp('entregado', mesaActual, { itemIds: aEntregar.map(i => i.id) });
+    if (comidaSinMandar.length) {
+        alert(`⚠️ Esta comida todavía NO se ha mandado al taquero, así que no se marcó como entregada:\n\n` +
+            comidaSinMandar.map(i => `• ${i.cant}x ${i.nombre}`).join('\n') +
+            `\n\nPresiona "🔥 Comanda" para mandarla.` +
+            (aEntregar.length ? `\n\n(Lo demás sí se marcó como entregado.)` : ''));
+    }
 }
 
 function renderComanda() {
@@ -1778,7 +1831,7 @@ function imprimirTicketCuenta(folio, mesaCobrada, metodoPago, fechaHora, cuentaC
             personas: agruparPorPersona(cuentaCopia).map(g => ({
                 persona: g.persona,
                 subtotal: g.items.reduce((a, i) => a + i.cant * i.precio, 0),
-                orden: g.items.map(i => ({ cant: i.cant, nombre: `${i.nombre} ($${i.precio})`, notas: i.notas || "" }))
+                orden: juntarIguales(g.items).map(i => ({ cant: i.cant, nombre: `${i.nombre} ($${i.precio})`, notas: i.notas || "" }))
             })),
             total: total
         })
