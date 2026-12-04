@@ -648,7 +648,8 @@ let modoTaqueroActivo = localStorage.getItem(LS.taquero) === 'true';
 let filtroTaquero = localStorage.getItem(LS.filtro) || 'todos';
 
 let estadoSheets = { pendientes: 0, ultimoError: '' };
-let claveEncargado = null;      // solo en memoria, después de validarla con el servidor
+let claveEncargado = null;      // solo en memoria, después de validarla con el servidor (corte)
+let claveGastos = null;         // contraseña de gastos (distinta a la de corte), solo en memoria
 let destinoClave = "corte";
 let claveLiberar = null;        // se usa una sola vez y se borra
 let modoBotonCorte = null;      // 'reintentar' | 'confirmar' | null
@@ -1000,7 +1001,7 @@ function renderVistaTaquero() {
 function pedirClave(destino) {
     destinoClave = destino;
     // Liberar mesa SIEMPRE pide la contraseña (aunque ya se haya escrito antes en este dispositivo)
-    if (claveEncargado && destino !== 'liberar') { abrirDestinoClave(); return; }
+    if (destino === 'gasto' ? claveGastos : (claveEncargado && destino !== 'liberar')) { abrirDestinoClave(); return; }
     document.getElementById("claveTexto").innerText = destino === "gasto"
         ? "Ingresa la contraseña para registrar gastos:"
         : destino === "liberar"
@@ -1026,10 +1027,11 @@ function abrirDestinoClave() {
 async function validarClave() {
     const ingresada = document.getElementById("inputClave").value;
     const err = document.getElementById("claveError");
-    const r = await pedir('validar_clave', { clave: ingresada });
+    const r = await pedir('validar_clave', { clave: ingresada, tipo: destinoClave });
     if (r.ok) {
         // La contraseña usada para liberar NO se queda guardada: así un mesero no abre corte/gastos después
         if (destinoClave === 'liberar') claveLiberar = ingresada;
+        else if (destinoClave === 'gasto') claveGastos = ingresada;
         else claveEncargado = ingresada;
         cerrarModalClave();
         abrirDestinoClave();
@@ -1041,7 +1043,7 @@ async function validarClave() {
 }
 
 function claveRechazada(r) {
-    if (r && r.error === 'Contraseña incorrecta') { claveEncargado = null; return true; }
+    if (r && r.error === 'Contraseña incorrecta') { claveEncargado = null; claveGastos = null; return true; }
     return false;
 }
 
@@ -1058,6 +1060,7 @@ function abrirModalGasto() {
 // y en el celular de un mesero cualquiera podía abrir Corte y Gastos sin saberla.
 function olvidarClaveEncargado() {
     claveEncargado = null;
+    claveGastos = null;
 }
 
 function cerrarModalGasto() {
@@ -1067,7 +1070,7 @@ function cerrarModalGasto() {
 
 async function cargarGastos() {
     const contenedor = document.getElementById("listaGastosTurno");
-    const r = await pedir('gastos_turno', { clave: claveEncargado });
+    const r = await pedir('gastos_turno', { clave: claveGastos });
     if (!r.ok) {
         if (claveRechazada(r)) { cerrarModalGasto(); pedirClave('gasto'); return; }
         contenedor.innerHTML = `<p style="color:#c0392b;text-align:center;">${escaparHTML(r.error)}</p>`;
@@ -1100,7 +1103,7 @@ async function guardarGasto() {
     const btn = document.getElementById("btnGuardarGasto");
     btn.disabled = true;
     btn.innerText = "Guardando...";
-    const datos = { clave: claveEncargado, idGasto: generarUUID(), concepto, monto: Number(monto.toFixed(2)) };
+    const datos = { clave: claveGastos, idGasto: generarUUID(), concepto, monto: Number(monto.toFixed(2)) };
     try {
         let r = await pedir('gasto', datos, 12000);
         if (r.timeout) r = await pedir('gasto', datos, 12000); // mismo id: no se duplica
