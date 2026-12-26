@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-title" content="Ventas">
+<title>Ventas La Negrita</title>
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f6f1e9; color: #2b211b; font-size: 20px; line-height: 1.4; }
+  main { max-width: 480px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 26px; text-align: center; margin: 4px 0 20px; }
+  label { display: block; font-weight: 600; margin-bottom: 8px; }
+  input { width: 100%; min-width: 0; font: inherit; padding: 14px; border: 2px solid #b9a78f; border-radius: 12px; background: #fff; color: inherit; }
+  button { font: inherit; font-weight: 700; min-height: 60px; border-radius: 12px; border: 2px solid #9c2f1f; background: #fff; color: #9c2f1f; cursor: pointer; }
+  button.lleno { background: #9c2f1f; color: #fff; }
+  button:disabled { opacity: .55; }
+  :focus-visible { outline: 3px solid #1d5fa8; outline-offset: 2px; }
+  .ancho { width: 100%; margin-top: 14px; }
+  .dias { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 18px; }
+  .tarjeta { background: #fff; border-radius: 16px; padding: 20px; margin-top: 20px; }
+  #tituloDia { text-align: center; font-weight: 600; }
+  #total { text-align: center; font-size: clamp(38px, 13vw, 56px); font-weight: 800; line-height: 1.15; }
+  #ordenes { text-align: center; margin-bottom: 14px; }
+  .fila { display: flex; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid #e4d9c9; }
+  .fila b { white-space: nowrap; }
+  .resalta { font-weight: 700; }
+  .nota { font-size: 17px; color: #5e5045; }
+  #aviso { margin-top: 18px; text-align: center; font-weight: 600; }
+  #aviso.error { color: #9c2f1f; }
+  #salir { border: 0; background: none; color: #5e5045; font-size: 17px; font-weight: 400; text-decoration: underline; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Ventas La Negrita</h1>
+
+  <form id="entrada" hidden>
+    <label for="clave">Escribe tu contraseña</label>
+    <input id="clave" type="password" autocomplete="current-password" required>
+    <button class="lleno ancho" id="entrar">Entrar</button>
+  </form>
+
+  <section id="consulta" hidden>
+    <div class="dias">
+      <button type="button" id="hoy">Hoy</button>
+      <button type="button" id="ayer">Ayer</button>
+    </div>
+    <label for="dia">O escoge otro día</label>
+    <input id="dia" type="date">
+  </section>
+
+  <p id="aviso" role="status"></p>
+
+  <section id="resultado" class="tarjeta" hidden>
+    <div id="tituloDia"></div>
+    <div id="total"></div>
+    <div id="ordenes"></div>
+    <div class="fila"><span>Efectivo</span><b id="efectivo"></b></div>
+    <div class="fila"><span>Tarjeta</span><b id="tarjeta"></b></div>
+    <div class="fila"><span>Transferencia</span><b id="transferencia"></b></div>
+    <div class="fila" id="filaOtros"><span>Otros</span><b id="otros"></b></div>
+    <div class="fila"><span>Gastos</span><b id="gastos"></b></div>
+    <div class="fila resalta"><span>Vendido menos gastos</span><b id="queda"></b></div>
+    <div class="fila resalta"><span>Efectivo menos gastos</span><b id="neto"></b></div>
+    <p class="nota" id="nota"></p>
+  </section>
+
+  <button type="button" class="lleno ancho" id="actualizar" hidden>Actualizar</button>
+  <button type="button" class="ancho" id="salir" hidden>Cambiar contraseña</button>
+</main>
+
+<script>
+'use strict';
+// Enlace del Apps Script de consulta (termina en /exec). Aquí no va ninguna contraseña.
+const URL_CONSULTA = 'https://script.google.com/macros/s/AKfycbyS4IM3JnBkXmWL9laKawqmcnro-5QQkoxRN63cp3ky49Fb2gIt8JGQjXNu3upKAq5QuQ/exec';
+
+const $ = (id) => document.getElementById(id);
+const memoria = {
+  leer() { try { return localStorage.getItem('claveVentas') || ''; } catch (_) { return ''; } },
+  guardar(v) { try { v ? localStorage.setItem('claveVentas', v) : localStorage.removeItem('claveVentas'); } catch (_) {} }
+};
+const dinero = (n) => Number(n).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
+
+// Igual que el POS: el día cambia a las 4 a.m., hora de México
+function diaNegocio(diasAtras) {
+  const hoy = new Date(Date.now() - 4 * 3600000).toLocaleDateString('en-CA', { timeZone: 'America/Mexico_City' });
+  const d = new Date(hoy + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() - diasAtras);
+  return d.toISOString().slice(0, 10);
+}
+
+let clave = memoria.leer();
+let pedido = 0;
+
+function avisar(texto, error) {
+  $('aviso').textContent = texto;
+  $('aviso').className = error ? 'error' : '';
+}
+
+function pantalla(dentro) {
+  $('entrada').hidden = dentro;
+  for (const id of ['consulta', 'actualizar', 'salir']) $(id).hidden = !dentro;
+  if (!dentro) $('resultado').hidden = true;
+}
+
+async function consultar(dia) {
+  const este = ++pedido;
+  $('dia').max = diaNegocio(0);
+  $('dia').value = dia;
+  $('hoy').className = dia === diaNegocio(0) ? 'lleno' : '';
+  $('ayer').className = dia === diaNegocio(1) ? 'lleno' : '';
+  $('resultado').hidden = true;
+  $('entrar').disabled = true;
+  avisar('Buscando las ventas…');
+  const control = new AbortController();
+  const reloj = setTimeout(() => control.abort(), 45000);
+  try {
+    const res = await fetch(URL_CONSULTA, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ clave, dia }),
+      signal: control.signal
+    });
+    const r = await res.json();
+    if (este !== pedido) return;
+    if (r.claveMal) {
+      clave = '';
+      memoria.guardar('');
+      pantalla(false);
+      avisar('La contraseña no es correcta. Escríbela otra vez.', true);
+      $('clave').focus();
+      return;
+    }
+    if (!r.ok) { avisar(r.error || 'No se pudo consultar. Intenta otra vez.', true); return; }
+    memoria.guardar(clave);
+    $('clave').value = '';
+    pantalla(true);
+    mostrar(r);
+  } catch (_) {
+    if (este === pedido) avisar('No se pudo consultar. Revisa tu internet e intenta otra vez.', true);
+  } finally {
+    clearTimeout(reloj);
+    if (este === pedido) $('entrar').disabled = false;
+  }
+}
+
+function mostrar(r) {
+  avisar('');
+  $('tituloDia').textContent = 'Vendido el ' + new Date(r.dia + 'T12:00:00Z')
+    .toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+  $('total').textContent = dinero(r.total);
+  $('ordenes').textContent = r.ordenes === 1 ? '1 orden' : r.ordenes + ' órdenes';
+  for (const k of ['efectivo', 'tarjeta', 'transferencia', 'otros', 'gastos']) $(k).textContent = dinero(r[k]);
+  $('filaOtros').hidden = !r.otros;
+  $('queda').textContent = dinero(r.total - r.gastos);
+  $('neto').textContent = dinero(r.efectivo - r.gastos);
+  const hora = new Date().toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' });
+  $('nota').textContent = 'Consultado a las ' + hora.replace(/\.$/, '') + '. ' + (r.dia === diaNegocio(0)
+    ? 'Si falta alguna venta de hoy, puede que la laptop de la taquería no tenga internet.'
+    : r.ordenes ? '' : 'No hay ventas registradas ese día.');
+  $('resultado').hidden = false;
+}
+
+$('entrada').addEventListener('submit', (e) => {
+  e.preventDefault();
+  clave = $('clave').value.trim();
+  if (clave) consultar(diaNegocio(0));
+});
+$('hoy').addEventListener('click', () => consultar(diaNegocio(0)));
+$('ayer').addEventListener('click', () => consultar(diaNegocio(1)));
+$('dia').addEventListener('change', () => { if ($('dia').value) consultar($('dia').value); });
+$('actualizar').addEventListener('click', () => consultar($('dia').value || diaNegocio(0)));
+$('salir').addEventListener('click', () => {
+  pedido++;
+  clave = '';
+  memoria.guardar('');
+  $('entrar').disabled = false;
+  avisar('');
+  pantalla(false);
+});
+
+pantalla(Boolean(clave));
+if (clave) consultar(diaNegocio(0));
+</script>
+</body>
+</html>
